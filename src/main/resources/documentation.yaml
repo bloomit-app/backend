@@ -1,0 +1,1392 @@
+openapi: 3.0.3
+info:
+  title: Bloomit API
+  description: |
+    API of the Bloomit app: daily habits that grow a tree.
+
+    General rules:
+    - Every route under /api/v1 needs the header "Authorization: Bearer <accessToken>", except the ones marked public.
+    - Errors use the problem format (content type application/problem+json), see the ProblemDetail schema.
+      The "code" field is stable and made for the app, the "detail" field is only for humans.
+    - Access tokens last 15 minutes. Refresh tokens last 30 days and work only once.
+    - Free accounts keep their days on the phone. Days, progress and stats routes need Premium, or a duo with a Premium partner.
+    - Responses with tokens or private data send "Cache-Control: no-store".
+  version: 1.0.0
+servers:
+- url: http://localhost:8080/api/v1
+tags:
+- name: Health
+- name: Users
+- name: Sessions
+- name: Auth
+- name: Me
+- name: Habits
+- name: Days
+- name: Progress
+- name: Stats
+- name: Subscription
+- name: Duo
+paths:
+  /:
+    servers:
+    - url: http://localhost:8080
+    get:
+      tags:
+      - Health
+      summary: API name and version
+      description: Public. Lives at the server root, not under /api/v1.
+      responses:
+        '200':
+          description: Name and version
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: Bloomit API 1.0.0
+  /health:
+    servers:
+    - url: http://localhost:8080
+    get:
+      tags:
+      - Health
+      summary: Liveness check
+      description: Public. Answers OK when the process runs. It does not check the database.
+      responses:
+        '200':
+          description: OK
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: OK
+  /ready:
+    servers:
+    - url: http://localhost:8080
+    get:
+      tags:
+      - Health
+      summary: Readiness check
+      description: Public. 200 when PostgreSQL and Redis answer, 503 otherwise.
+      responses:
+        '200':
+          description: Ready
+        '503':
+          description: Database or Redis unavailable
+  /users:
+    post:
+      tags:
+      - Users
+      summary: Create an account with email and password
+      description: Public. Creates the account and opens a session at once. The password is checked against known leaks (Have I Been Pwned, k-anonymity).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Account created and session opened
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '409':
+          description: email_taken or compromised_password
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: validation_failed, see errors
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /sessions:
+    post:
+      tags:
+      - Sessions
+      summary: Log in with email and password
+      description: Public. Same error for an unknown email and a wrong password.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '201':
+          description: Session opened
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          description: invalid_credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /sessions/refresh:
+    post:
+      tags:
+      - Sessions
+      summary: Get new tokens with a refresh token
+      description: Public. The refresh token works only once. Using an old one again closes every session of the account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: invalid_refresh_token
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /sessions/logout:
+    post:
+      tags:
+      - Sessions
+      summary: Log out with a refresh token
+      description: Public. Works even when the access token is expired.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '204':
+          description: Session closed
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /sessions/current:
+    delete:
+      tags:
+      - Sessions
+      summary: Log out the current session
+      description: Closes the session of the access token.
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Session closed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/google:
+    post:
+      tags:
+      - Auth
+      summary: Sign in with Google
+      description: Public. Send the Google ID token from Credential Manager. The first time, send termsAccepted = true to create the account (201).
+        An email already used by a password account is never linked on its own (409 email_taken).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleAuthRequest'
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '201':
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          description: invalid_google_token
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: 'registration_required: send termsAccepted = true'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: email_taken
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: google_unavailable or google_sign_in_unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me:
+    get:
+      tags:
+      - Me
+      summary: Read the current account
+      description: Profile, tree look, Premium status and sync access.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    patch:
+      tags:
+      - Me
+      summary: Change the profile
+      description: Only the fields sent are changed. A species other than OAK or a decor other than MEADOW needs Premium.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMeRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: validation_failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      tags:
+      - Me
+      summary: Delete the account
+      description: Closes every session, leaves the shared tree and deletes all data. A Google Play subscription must be canceled in the Play
+        Store.
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Account deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/habits:
+    get:
+      tags:
+      - Habits
+      summary: List the habits
+      description: Every habit with its goal, its range and whether it needs Premium.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Habit'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/habits/{habit}:
+    put:
+      tags:
+      - Habits
+      summary: Turn a habit on or off, or change its goal
+      description: At least one habit stays active. Turning on a Premium habit needs Premium.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: habit
+        in: path
+        required: true
+        description: Habit name, any case
+        schema:
+          type: string
+          enum:
+          - STEPS
+          - WATER
+          - NUTRITION
+          - SLEEP
+          - FASTING
+          - BREATHING
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateHabitRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Habit'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '404':
+          description: habit_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: last_active_habit
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: 'validation_failed: goal out_of_range'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/days:
+    get:
+      tags:
+      - Days
+      summary: Read synced days
+      description: Needs sync access (Premium, or a duo with a Premium partner). At most 400 days per call.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: from
+        in: query
+        required: true
+        description: First day, like 2026-12-01
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: true
+        description: Last day, like 2026-12-24
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Day'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: validation_failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    put:
+      tags:
+      - Days
+      summary: Upload several days at once
+      description: Used after a long time offline or when moving to Premium. At most 400 days. Values are merged per habit, the server decides
+        if each day is validated.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DaysBatchRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Day'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: validation_failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/days/{date}:
+    put:
+      tags:
+      - Days
+      summary: Upload one day
+      description: Only the habits sent are replaced. The date must be between 400 days ago and tomorrow, in the time zone of the account.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: date
+        in: path
+        required: true
+        description: Day, like 2026-12-24
+        schema:
+          type: string
+          format: date
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DayValuesRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Day'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: validation_failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/progress:
+    get:
+      tags:
+      - Progress
+      summary: Read the tree progress
+      description: Computed from the synced days with the same rules as the app.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Progress'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/stats:
+    get:
+      tags:
+      - Stats
+      summary: Read statistics
+      description: Averages, best day and reached goals for each visible habit, plus the wellness score of this window and of the window before.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: days
+        in: query
+        required: false
+        description: Window size, 1 to 365, default 7
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 7
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stats'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: validation_failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/subscription:
+    get:
+      tags:
+      - Subscription
+      summary: Read the Premium status
+      description: Checked again with Google Play when expired or older than 12 hours.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/subscription/google-play:
+    post:
+      tags:
+      - Subscription
+      summary: Register a Google Play purchase
+      description: Send the purchase token from Play Billing. The purchase must be made with obfuscatedAccountId = billingAccountId of GET /me.
+        The server acknowledges it.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GooglePlayPurchaseRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '403':
+          description: purchase_account_mismatch
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: purchase_already_linked
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: 'validation_failed: unknown_product or invalid_purchase'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '503':
+          description: billing_unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/subscription/dev-grant:
+    post:
+      tags:
+      - Subscription
+      summary: Free Premium for tests
+      description: Gives 30 days of Premium. Only when GOOGLE_PLAY_DEV_GRANT is true, otherwise 404.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '404':
+          description: not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/duo:
+    get:
+      tags:
+      - Duo
+      summary: Read the shared tree
+      description: Partner progress and the shared tree, which grows only on days validated by both. Without a duo, gives the expiry of a pending
+        invite.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Duo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      tags:
+      - Duo
+      summary: Leave the shared tree
+      description: Ends the duo for both members.
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Duo ended
+        '404':
+          description: not_in_duo
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/duo/invites:
+    post:
+      tags:
+      - Duo
+      summary: Create an invite code
+      description: Needs Premium. The code works 48 hours, once. A new code replaces the old one.
+      security:
+      - bearerAuth: []
+      responses:
+        '201':
+          description: Code created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+        '403':
+          description: premium_required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: already_in_duo
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      tags:
+      - Duo
+      summary: Cancel the invite code
+      description: Removes the pending code, if any.
+      security:
+      - bearerAuth: []
+      responses:
+        '204':
+          description: Code removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me/duo/join:
+    post:
+      tags:
+      - Duo
+      summary: Join a shared tree with a code
+      description: 'Free users can join: the duo gives them cloud sync while the partner is Premium.'
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinDuoRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Duo'
+        '404':
+          description: invite_not_found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '409':
+          description: own_invite, already_in_duo or invite_not_usable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          description: 'validation_failed: invalid_code'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Unauthorized:
+      description: 'invalid_access_token: missing, invalid or expired access token'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    TooManyRequests:
+      description: rate_limited
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+  schemas:
+    ProblemDetail:
+      type: object
+      required:
+      - title
+      - status
+      properties:
+        type:
+          type: string
+          example: about:blank
+        title:
+          type: string
+          example: Unprocessable Entity
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: string
+          description: For humans only
+        code:
+          type: string
+          description: Stable code for the app
+          example: validation_failed
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required:
+      - field
+      - code
+      - message
+      properties:
+        field:
+          type: string
+          example: displayName
+        code:
+          type: string
+          example: invalid_format
+        message:
+          type: string
+    RegisterRequest:
+      type: object
+      required:
+      - email
+      - password
+      - displayName
+      - termsAccepted
+      properties:
+        email:
+          type: string
+          format: email
+          example: lea@example.com
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          format: password
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 40
+          example: Lea
+        termsAccepted:
+          type: boolean
+          example: true
+        timezone:
+          type: string
+          example: Europe/Brussels
+          description: Default UTC
+        deviceName:
+          type: string
+          example: Pixel 9
+    LoginRequest:
+      type: object
+      required:
+      - email
+      - password
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+        deviceName:
+          type: string
+    GoogleAuthRequest:
+      type: object
+      required:
+      - idToken
+      properties:
+        idToken:
+          type: string
+        termsAccepted:
+          type: boolean
+        deviceName:
+          type: string
+        timezone:
+          type: string
+          example: Europe/Brussels
+    RefreshRequest:
+      type: object
+      required:
+      - refreshToken
+      properties:
+        refreshToken:
+          type: string
+    TokenResponse:
+      type: object
+      required:
+      - accessToken
+      - refreshToken
+      - expiresIn
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresIn:
+          type: integer
+          example: 900
+    AuthResponse:
+      type: object
+      required:
+      - accessToken
+      - refreshToken
+      - expiresIn
+      - user
+      - created
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresIn:
+          type: integer
+          example: 900
+        user:
+          $ref: '#/components/schemas/MeResponse'
+        created:
+          type: boolean
+    ProfileAnswers:
+      type: object
+      properties:
+        walkerType:
+          type: string
+          enum:
+          - occasional
+          - regular
+          - hiker
+          - sporty
+        walkFrequency:
+          type: string
+          enum:
+          - daily
+          - three_to_five
+          - one_to_two
+          - rarely
+        mainGoal:
+          type: string
+          enum:
+          - lose_weight
+          - stay_active
+          - endurance
+          - less_stress
+        fitnessLevel:
+          type: string
+          enum:
+          - beginner
+          - intermediate
+          - advanced
+    UpdateMeRequest:
+      type: object
+      properties:
+        displayName:
+          type: string
+          maxLength: 40
+        timezone:
+          type: string
+        onboardingDone:
+          type: boolean
+        profile:
+          $ref: '#/components/schemas/ProfileAnswers'
+        species:
+          type: string
+          enum:
+          - OAK
+          - CHERRY
+          - MAPLE
+          - JACARANDA
+        decor:
+          type: string
+          enum:
+          - MEADOW
+          - MOUNTAIN
+          - SEASIDE
+          - FOREST
+          - WINTER
+    MeResponse:
+      type: object
+      required:
+      - id
+      - displayName
+      - timezone
+      - onboardingDone
+      - profile
+      - species
+      - decor
+      - premium
+      - inDuo
+      - syncEnabled
+      - billingAccountId
+      - createdAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        email:
+          type: string
+          nullable: true
+        displayName:
+          type: string
+        timezone:
+          type: string
+        onboardingDone:
+          type: boolean
+        profile:
+          $ref: '#/components/schemas/ProfileAnswers'
+        species:
+          type: string
+          example: OAK
+        decor:
+          type: string
+          example: MEADOW
+        premium:
+          $ref: '#/components/schemas/Subscription'
+        inDuo:
+          type: boolean
+        syncEnabled:
+          type: boolean
+          description: True when days can be uploaded
+        billingAccountId:
+          type: string
+          example: bloomit-42
+          description: Send as obfuscatedAccountId in Play Billing
+        createdAt:
+          type: string
+          format: date-time
+    Habit:
+      type: object
+      required:
+      - habit
+      - active
+      - goal
+      - premium
+      - minGoal
+      - maxGoal
+      - step
+      properties:
+        habit:
+          type: string
+          enum:
+          - STEPS
+          - WATER
+          - NUTRITION
+          - SLEEP
+          - FASTING
+          - BREATHING
+        active:
+          type: boolean
+        goal:
+          type: number
+          example: 10000
+        premium:
+          type: boolean
+        minGoal:
+          type: number
+          example: 2000
+        maxGoal:
+          type: number
+          example: 30000
+        step:
+          type: number
+          example: 500
+    UpdateHabitRequest:
+      type: object
+      properties:
+        active:
+          type: boolean
+        goal:
+          type: number
+    DayValuesRequest:
+      type: object
+      required:
+      - values
+      properties:
+        values:
+          type: object
+          description: 'Value per habit: steps, liters of water, healthy meals, hours of sleep, hours of fasting, minutes of breathing.'
+          additionalProperties:
+            type: number
+            minimum: 0
+          example:
+            STEPS: 8432
+            WATER: 1.25
+    DaysBatchRequest:
+      type: object
+      required:
+      - days
+      properties:
+        days:
+          type: array
+          maxItems: 400
+          items:
+            type: object
+            required:
+            - date
+            - values
+            properties:
+              date:
+                type: string
+                format: date
+              values:
+                type: object
+                description: 'Value per habit: steps, liters of water, healthy meals, hours of sleep, hours of fasting, minutes of breathing.'
+                additionalProperties:
+                  type: number
+                  minimum: 0
+                example:
+                  STEPS: 8432
+                  WATER: 1.25
+    Day:
+      type: object
+      required:
+      - date
+      - values
+      - validated
+      properties:
+        date:
+          type: string
+          format: date
+        values:
+          type: object
+          description: 'Value per habit: steps, liters of water, healthy meals, hours of sleep, hours of fasting, minutes of breathing.'
+          additionalProperties:
+            type: number
+            minimum: 0
+          example:
+            STEPS: 8432
+            WATER: 1.25
+        validated:
+          type: boolean
+    Progress:
+      type: object
+      required:
+      - streakDays
+      - bestStreak
+      - growthDays
+      - missedDays
+      - todayValidated
+      - stage
+      - health
+      properties:
+        streakDays:
+          type: integer
+        bestStreak:
+          type: integer
+        growthDays:
+          type: integer
+        missedDays:
+          type: integer
+        todayValidated:
+          type: boolean
+        stage:
+          type: string
+          enum:
+          - SEED
+          - SPROUT
+          - SAPLING
+          - YOUNG_TREE
+          - TREE
+          - BLOOMING
+        health:
+          type: string
+          enum:
+          - HEALTHY
+          - WILTED
+        nextStage:
+          type: string
+          enum:
+          - SEED
+          - SPROUT
+          - SAPLING
+          - YOUNG_TREE
+          - TREE
+          - BLOOMING
+          nullable: true
+        daysToNextStage:
+          type: integer
+          nullable: true
+    HabitStats:
+      type: object
+      required:
+      - habit
+      - average
+      - best
+      - daysReached
+      - daysWithData
+      properties:
+        habit:
+          type: string
+          enum:
+          - STEPS
+          - WATER
+          - NUTRITION
+          - SLEEP
+          - FASTING
+          - BREATHING
+        average:
+          type: number
+        best:
+          type: number
+        daysReached:
+          type: integer
+        daysWithData:
+          type: integer
+    Stats:
+      type: object
+      required:
+      - from
+      - to
+      - habits
+      - wellnessScore
+      - previousWellnessScore
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        habits:
+          type: array
+          items:
+            $ref: '#/components/schemas/HabitStats'
+        wellnessScore:
+          type: integer
+          minimum: 0
+          maximum: 100
+        previousWellnessScore:
+          type: integer
+          minimum: 0
+          maximum: 100
+    Subscription:
+      type: object
+      required:
+      - active
+      - autoRenewing
+      properties:
+        active:
+          type: boolean
+        plan:
+          type: string
+          enum:
+          - MONTHLY
+          - YEARLY
+          nullable: true
+        state:
+          type: string
+          nullable: true
+          example: active
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        autoRenewing:
+          type: boolean
+    GooglePlayPurchaseRequest:
+      type: object
+      required:
+      - productId
+      - purchaseToken
+      properties:
+        productId:
+          type: string
+          example: bloomit_premium
+        purchaseToken:
+          type: string
+    Invite:
+      type: object
+      required:
+      - code
+      - expiresAt
+      properties:
+        code:
+          type: string
+          example: K7M2QX
+        expiresAt:
+          type: string
+          format: date-time
+    JoinDuoRequest:
+      type: object
+      required:
+      - code
+      properties:
+        code:
+          type: string
+          example: K7M2QX
+    Partner:
+      type: object
+      required:
+      - displayName
+      - streakDays
+      - stage
+      - health
+      - todayValidated
+      properties:
+        displayName:
+          type: string
+        streakDays:
+          type: integer
+        stage:
+          type: string
+          enum:
+          - SEED
+          - SPROUT
+          - SAPLING
+          - YOUNG_TREE
+          - TREE
+          - BLOOMING
+        health:
+          type: string
+          enum:
+          - HEALTHY
+          - WILTED
+        todayValidated:
+          type: boolean
+    Duo:
+      type: object
+      properties:
+        partner:
+          $ref: '#/components/schemas/Partner'
+        since:
+          type: string
+          format: date-time
+          nullable: true
+        shared:
+          $ref: '#/components/schemas/Progress'
+        inviteExpiresAt:
+          type: string
+          format: date-time
+          nullable: true

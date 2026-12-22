@@ -1,0 +1,39 @@
+ktor:
+  deployment:
+    port: "$PORT:8080"
+  application:
+    modules:
+      - ApplicationKt.module
+
+app:
+  swagger-enabled: "$SWAGGER_ENABLED:false"
+  # Set to true only behind a reverse proxy that sets X-Forwarded-For
+  trust-proxy-headers: "$TRUST_PROXY_HEADERS:false"
+
+database:
+  url: "$DB_URL:r2dbc:postgresql://localhost:5432/bloomit"
+  user: "$DB_USER:postgres"
+  password: "$DB_PASSWORD:postgres"
+
+redis:
+  url: "$REDIS_URL:redis://localhost:6379"
+
+jwt:
+  secret: "$JWT_SECRET"
+  issuer: "$JWT_ISSUER:https://bloomit.app/"
+  audience: "$JWT_AUDIENCE:bloomit-app"
+  realm: "$JWT_REALM:Bloomit API"
+  access-token-minutes: "$JWT_ACCESS_TOKEN_MINUTES:15"
+
+oauth2:
+  google:
+    # Web client id of the Google Cloud project, the Android app uses it as serverClientId
+    web-client-id: "$GOOGLE_WEB_CLIENT_ID:"
+
+google-play:
+  package-name: "$GOOGLE_PLAY_PACKAGE_NAME:com.bloomit.android"
+  product-id: "$GOOGLE_PLAY_PRODUCT_ID:bloomit_premium"
+  # Path to the service account JSON key, empty means purchase checks are off
+  service-account-file: "$GOOGLE_PLAY_SERVICE_ACCOUNT_FILE:"
+  # Free 30 day Premium through POST /me/subscription/dev-grant, never in production
+  dev-grant-enabled: "$GOOGLE_PLAY_DEV_GRANT:false"
