@@ -77,7 +77,7 @@ paths:
       tags:
       - Users
       summary: Create an account with email and password
-      description: Public. Creates the account and opens a session at once. The password is checked against known leaks (Have I Been Pwned, k-anonymity).
+      description: Public. Creates the account and opens a session at once. The password is refused if it is in the local list of very common passwords.
       requestBody:
         required: true
         content:
@@ -92,7 +92,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
         '409':
-          description: email_taken or compromised_password
+          description: email_taken or compromised_password (password too common)
           content:
             application/problem+json:
               schema:

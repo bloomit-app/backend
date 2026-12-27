@@ -1,6 +1,17 @@
 package plugins
 
+import admin.AdminAuthService
+import admin.AdminConfig
+import admin.AdminDependencies
+import admin.AdminRepository
+import admin.AdminUsersService
+import admin.SecretBox
+import admin.Sql
+import admin.metrics.HostMetrics
+import admin.metrics.ServiceChecks
+import admin.startAdminServer
 import common.ApiException
+import database.r2dbcUrlWithCredentials
 import common.AppVersion
 import database.tables.Users
 import features.auth.authRoutes
@@ -49,7 +60,7 @@ import kotlinx.coroutines.flow.toList
 import org.jetbrains.exposed.v1.r2dbc.R2dbcDatabase
 import org.jetbrains.exposed.v1.r2dbc.selectAll
 import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
-import security.CompromisedPasswordChecker
+import security.CommonPasswordChecker
 import security.JwtService
 import security.PasswordHasher
 import security.SessionRevocationStore
@@ -82,9 +93,10 @@ fun Application.configureRouting(
     val tokenIssuer = TokenIssuer(refreshTokenService, jwtService)
 
     val playConfig = GooglePlayConfig.from(config)
+    val playClient = GooglePlayClient(httpClient, playConfig)
     val subscriptionService = SubscriptionService(
         repository = SubscriptionRepository(database),
-        verifier = GooglePlayClient(httpClient, playConfig),
+        verifier = playClient,
         config = playConfig,
     )
     val syncAccess = SyncAccess(subscriptionService, duoRepository)
@@ -92,7 +104,7 @@ fun Application.configureRouting(
     val userService = UserService(
         userRepository = userRepository,
         passwordHasher = passwordHasher,
-        compromisedPasswordChecker = CompromisedPasswordChecker(),
+        commonPasswordChecker = CommonPasswordChecker(),
         subscriptionService = subscriptionService,
         syncAccess = syncAccess,
         duoRepository = duoRepository,
@@ -144,6 +156,42 @@ fun Application.configureRouting(
     )
 
     startCleanupJobs(refreshTokenRepository, duoRepository)
+
+    // Admin panel, on its own port (see admin/AdminServer.kt)
+    val adminConfig = AdminConfig.from(config)
+    when {
+        !adminConfig.enabled -> log.info("Admin panel off (ADMIN_ENABLED is not true)")
+        adminConfig.secretKey.isBlank() -> log.error("ADMIN_ENABLED is true but ADMIN_SECRET_KEY is empty: admin panel not started")
+        else -> {
+            val adminSql = Sql.connect(
+                r2dbcUrlWithCredentials(
+                    config.property("database.url").getString(),
+                    config.property("database.user").getString(),
+                    config.property("database.password").getString(),
+                )
+            )
+            val adminRepository = AdminRepository(adminSql)
+            val hostMetrics = HostMetrics().also { it.start(this) }
+            startAdminServer(
+                AdminDependencies(
+                    config = adminConfig,
+                    auth = AdminAuthService(adminRepository, passwordHasher, tokenHasher, SecretBox(adminConfig.secretKey), adminConfig),
+                    repository = adminRepository,
+                    users = AdminUsersService(adminSql, userService, refreshTokenService, playConfig.productId),
+                    host = hostMetrics,
+                    services = ServiceChecks(
+                        sql = adminSql,
+                        revocationStore = revocationStore,
+                        googleSignInConfigured = googleClientId.isNotBlank(),
+                        googlePlayConfigured = playClient.enabled,
+                        devGrantEnabled = playConfig.devGrantEnabled,
+                        swaggerEnabled = config.property("app.swagger-enabled").getString().toBoolean(),
+                        probeUrls = adminConfig.probeUrls,
+                    ),
+                )
+            )
+        }
+    }
 
     routing {
         get("/") { call.respondText("Bloomit API ${AppVersion.current}") }

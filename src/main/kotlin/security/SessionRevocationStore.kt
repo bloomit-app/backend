@@ -16,6 +16,9 @@ interface SessionRevocationStore {
     suspend fun revoke(sessionId: Long, ttl: Duration)
     suspend fun isRevoked(sessionId: Long): Boolean
     suspend fun isHealthy(): Boolean
+
+    /** Values of the Redis INFO command (version, memory, clients), for the admin panel */
+    suspend fun serverInfo(): Map<String, String>? = null
 }
 
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
@@ -55,7 +58,16 @@ class RedisSessionRevocationStore(redisUrl: String) : SessionRevocationStore, Au
             return false
         }
     }
-
+    override suspend fun serverInfo(): Map<String, String>? = try {
+        commands.info()?.lineSequence()
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() && !it.startsWith("#") && ':' in it }
+            ?.associate { it.substringBefore(':') to it.substringAfter(':') }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     override fun close() {
         connection.close()

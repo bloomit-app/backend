@@ -104,3 +104,49 @@ CREATE TABLE duo_invite (
     inviter_id BIGINT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
     expires_at timestamptz NOT NULL
 );
+
+-- Admin panel. The API also creates these tables at its first admin request (admin/AdminRepository.kt)
+
+CREATE TABLE admin_user (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    email text NOT NULL,
+    password_hash text NOT NULL,
+    -- TOTP secret encrypted with AES-256-GCM (key ADMIN_SECRET_KEY, never in the database)
+    totp_secret text NOT NULL,
+    -- Last used time step: a code can't be used twice
+    totp_last_step bigint NOT NULL DEFAULT 0,
+    failed_attempts integer NOT NULL DEFAULT 0,
+    locked_until timestamptz,
+    disabled boolean NOT NULL DEFAULT false,
+    last_login_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX admin_user_email_lower_key ON admin_user (lower(email));
+
+-- Only the SHA-256 hash of the session cookie is stored
+CREATE TABLE admin_session (
+    token_hash text PRIMARY KEY,
+    admin_id BIGINT NOT NULL REFERENCES admin_user(id) ON DELETE CASCADE,
+    csrf_token text NOT NULL,
+    ip text,
+    user_agent text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    last_seen_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL
+);
+
+CREATE INDEX admin_session_admin_id_idx ON admin_session (admin_id);
+
+CREATE TABLE admin_audit (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    admin_id BIGINT REFERENCES admin_user(id) ON DELETE SET NULL,
+    admin_email text,
+    action text NOT NULL,
+    target_user_id BIGINT,
+    details text,
+    ip text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX admin_audit_target_idx ON admin_audit (target_user_id);

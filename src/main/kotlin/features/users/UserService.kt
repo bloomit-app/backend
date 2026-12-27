@@ -14,7 +14,7 @@ import features.subscription.SubscriptionService
 import features.subscription.SyncAccess
 import features.users.validators.ProfileValidator
 import features.users.validators.RegisterValidator
-import security.CompromisedPasswordChecker
+import security.CommonPasswordChecker
 import security.PasswordHasher
 
 /** Account creation, profile reading and changes, and account deletion */
@@ -22,7 +22,7 @@ import security.PasswordHasher
 class UserService(
     private val userRepository: UserRepository,
     private val passwordHasher: PasswordHasher,
-    private val compromisedPasswordChecker: CompromisedPasswordChecker,
+    private val commonPasswordChecker: CommonPasswordChecker,
     private val subscriptionService: SubscriptionService,
     private val syncAccess: SyncAccess,
     private val duoRepository: DuoRepository,
@@ -35,8 +35,9 @@ class UserService(
         if (userRepository.existsByEmail(newUser.email)) {
             throw ConflictException("email_taken", "An account with this email already exists.")
         }
-        if (compromisedPasswordChecker.isCompromised(newUser.password)) {
-            throw ConflictException("compromised_password", "This password appears in a data leak. Please choose another one.")
+        // Same error code as before, the app already knows it
+        if (commonPasswordChecker.isTooCommon(newUser.password)) {
+            throw ConflictException("compromised_password", "This password is too common. Please choose another one.")
         }
 
         val passwordHash = passwordHasher.hash(newUser.password)

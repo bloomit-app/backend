@@ -1,3 +1,5 @@
+import admin.AdminCli
+import admin.metrics.RequestMetricsPlugin
 import database.configureDatabase
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
@@ -17,11 +19,18 @@ import security.JwtService
 /** Application entry point: installs all plugins in order */
 
 fun main(args: Array<String>) {
+    // "java -jar app.jar admin create <email>": admin accounts, see admin/AdminCli.kt
+    if (args.firstOrNull() == "admin") {
+        AdminCli.run(args.drop(1))
+        return
+    }
     EngineMain.main(args)
 }
 
 fun Application.module() {
     configureMonitoring()
+    // Traffic numbers shown in the admin panel
+    install(RequestMetricsPlugin)
     val database = configureDatabase()
     val httpClient = configureHttpClient()
     val revocationStore = configureSessionRevocation()

@@ -37,3 +37,22 @@ google-play:
   service-account-file: "$GOOGLE_PLAY_SERVICE_ACCOUNT_FILE:"
   # Free 30 day Premium through POST /me/subscription/dev-grant, never in production
   dev-grant-enabled: "$GOOGLE_PLAY_DEV_GRANT:false"
+
+admin:
+  # Admin panel on its own port, never published on the host (Caddy reaches it on the Docker network)
+  enabled: "$ADMIN_ENABLED:false"
+  port: "$ADMIN_PORT:8081"
+  # 32 random bytes in base64, encrypts the TOTP secrets of the admins. openssl rand -base64 32
+  secret-key: "$ADMIN_SECRET_KEY:"
+  # Public address of the panel: every change must come with this exact Origin header
+  public-origin: "$ADMIN_PUBLIC_ORIGIN:http://localhost:8081"
+  # false only for local tests over plain http
+  secure-cookie: "$ADMIN_SECURE_COOKIE:true"
+  # true behind Caddy, to read the real client address
+  trust-proxy-headers: "$ADMIN_TRUST_PROXY_HEADERS:false"
+  # Comma separated addresses or CIDR ranges allowed to open the panel, empty means everyone
+  allowed-ips: "$ADMIN_ALLOWED_IPS:"
+  session-idle-minutes: "$ADMIN_SESSION_IDLE_MINUTES:30"
+  session-max-hours: "$ADMIN_SESSION_MAX_HOURS:8"
+  # Comma separated public URLs checked on the Services page (TLS certificate, reverse proxy)
+  probe-urls: "$ADMIN_PROBE_URLS:"

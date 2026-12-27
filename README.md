@@ -16,12 +16,13 @@ API REST de l'app Android Bloomit : des habitudes quotidiennes (pas, eau, sommei
 - [Tests](#tests)
 - [Architecture](#architecture)
 - [Endpoints](#endpoints)
+- [Panel d'administration](#panel-dadministration)
 - [Docker et déploiement](#docker-et-déploiement)
 - [Licence](#licence)
 
 ## Fonctionnalités
 
-- **Comptes** : inscription par e-mail et mot de passe (8 à 128 caractères, hashé en Argon2id, refusé s'il figure dans une fuite connue grâce à Have I Been Pwned, avec repli hors ligne sur `common-passwords.txt`). L'inscription ouvre directement une session.
+- **Comptes** : inscription par e-mail et mot de passe (8 à 128 caractères, hashé en Argon2id, refusé s'il figure dans la liste locale des mots de passe trop courants `common-passwords.txt`, sans appel à un service externe). L'inscription ouvre directement une session.
 - **Connexion Google** : vérification locale de l'ID token Google (clés publiques JWKS). La première connexion crée le compte si `termsAccepted = true`. Un e-mail déjà utilisé par un compte mot de passe n'est jamais lié automatiquement.
 - **Sessions** : access token JWT HS256 (15 min) et refresh token (30 jours, stocké haché, à usage unique). Réutiliser un ancien refresh token ferme toutes les sessions du compte. La révocation est vérifiée dans Redis à chaque requête.
 - **Profil** : nom affiché, fuseau horaire, réponses du questionnaire de départ, espèce et décor de l'arbre (autres que chêne et prairie réservés au Premium). Suppression complète du compte.
@@ -31,6 +32,7 @@ API REST de l'app Android Bloomit : des habitudes quotidiennes (pas, eau, sommei
 - **Statistiques** : moyenne, meilleur jour, objectifs atteints par habitude, score bien-être sur 1 à 365 jours, et score de la période précédente pour la tendance.
 - **Premium** : vérification des achats Google Play côté serveur (Google Play Developer API), acquittement automatique, contrôle du compte (`obfuscatedAccountId`), nouvelle vérification paresseuse toutes les 12 h.
 - **Arbre Duo** : code d'invitation à 6 caractères (48 h, usage unique, stocké haché), progression du partenaire et arbre commun qui ne pousse que les jours validés par les deux.
+- **Panel d'administration** : site séparé (port 8081) avec connexion par mot de passe et code TOTP obligatoire, gestion des comptes (Premium offert en un clic, sessions, suppression), métriques d'usage, trafic de l'API, charge du serveur et état des services.
 - **Exploitation** : `/health`, `/ready` (PostgreSQL et Redis), Swagger UI optionnel, rate limiting par client, `X-Request-Id` dans les logs, erreurs au format *problem details*, jobs de nettoyage (refresh tokens, invitations expirées, duos incomplets).
 
 ## Gratuit et Premium
@@ -71,7 +73,6 @@ Toutes sont gratuites.
 |---|---|---|
 | Google Sign-In (clés JWKS `googleapis.com/oauth2/v3/certs`) | Vérifier les ID tokens Google | Non : sans `GOOGLE_WEB_CLIENT_ID`, la connexion Google répond 503 |
 | Google Play Developer API (`androidpublisher` v3, `subscriptionsv2`) | Vérifier et acquitter les abonnements Premium | Non : sans compte de service, l'achat répond 503 `billing_unavailable` |
-| Have I Been Pwned, Pwned Passwords (range API) | Refuser les mots de passe qui ont fuité (seuls les 5 premiers caractères du hash SHA-1 partent) | Non : repli hors ligne si injoignable |
 
 Côté app, Health Connect (lecture locale des pas, de l'eau et du sommeil) et Play Billing ne passent pas par ce serveur.
 
@@ -129,6 +130,15 @@ Remplir `.env`, au minimum `JWT_SECRET` (`openssl rand -base64 64`). Toutes les 
 | `GOOGLE_PLAY_PRODUCT_ID` | ID de l'abonnement | `bloomit_premium` |
 | `GOOGLE_PLAY_SERVICE_ACCOUNT_FILE` | Clé JSON du compte de service | vide (achats coupés) |
 | `GOOGLE_PLAY_DEV_GRANT` | Premium gratuit 30 jours sur `/me/subscription/dev-grant` (tests locaux uniquement) | `false` |
+| `ADMIN_ENABLED` | Démarre le panel d'administration | `false` |
+| `ADMIN_PORT` | Port du panel (jamais publié en production) | `8081` |
+| `ADMIN_SECRET_KEY` | 32 octets en base64, chiffre les secrets TOTP (`openssl rand -base64 32`) | obligatoire si le panel est actif |
+| `ADMIN_PUBLIC_ORIGIN` | Adresse publique du panel, comparée à l'en-tête `Origin` | `http://localhost:8081` |
+| `ADMIN_SECURE_COOKIE` | Cookie `__Host-` avec `Secure` (mettre `false` seulement en local http) | `true` |
+| `ADMIN_TRUST_PROXY_HEADERS` | Lire l'IP réelle dans `X-Forwarded-For` (derrière Caddy) | `false` |
+| `ADMIN_ALLOWED_IPS` | IP ou plages CIDR autorisées, séparées par des virgules | vide (toutes) |
+| `ADMIN_SESSION_IDLE_MINUTES`, `ADMIN_SESSION_MAX_HOURS` | Fin de session après inactivité, durée maximale | `30`, `8` |
+| `ADMIN_PROBE_URLS` | URLs publiques vérifiées sur la page Services (HTTPS, certificat) | vide |
 
 Démarrer PostgreSQL et Redis :
 
@@ -203,7 +213,7 @@ Pas encore couverts : les services qui utilisent un repository concret et les ro
 
 ## Architecture
 
-Point d'entrée : `io.ktor.server.netty.EngineMain` charge `application.yaml`, qui démarre `Application.module()`. Les dépendances sont câblées à la main dans `plugins/Routing.kt`.
+Point d'entrée : `main()` dans `Application.kt` lance `io.ktor.server.netty.EngineMain`, qui charge `application.yaml` et démarre `Application.module()` (ou exécute les commandes `admin ...`). Les dépendances sont câblées à la main dans `plugins/Routing.kt`.
 
 ```
 src/main/kotlin/
@@ -219,7 +229,8 @@ src/main/kotlin/
     subscription/       Premium Google Play, accès à la synchronisation
     duo/                Arbre Duo et codes d'invitation
   database/             connexion R2DBC et tables Exposed (miroir de database/init.sql)
-  security/             JWT, Argon2, hash des tokens, révocation Redis, fuites de mots de passe
+  security/             JWT, Argon2, hash des tokens, révocation Redis, mots de passe trop courants
+  admin/                panel d'administration (serveur, connexion TOTP, utilisateurs, métriques)
   jobs/                 nettoyage toutes les 6 h
   common/               erreurs, parsing, version
 ```
@@ -266,6 +277,37 @@ Préfixe `/api/v1` sauf pour les trois premières routes. JWT = en-tête `Author
 
 Une limite globale de 300 requêtes par minute et par IP s'ajoute à tout.
 
+## Panel d'administration
+
+Le panel est un second serveur HTTP dans le même processus, sur le port `ADMIN_PORT` (8081). L'API publique (8080) n'a aucune route d'administration. En production, seul Caddy atteint le port 8081, pour `admin.bloomit.escapin.dev`.
+
+**Créer ou réinitialiser un compte admin** (les comptes admin ne se gèrent jamais depuis le site) :
+
+```bash
+# en local
+set -a; . ./.env; set +a
+./gradlew run --args="admin create moi@example.com"
+# sur le serveur
+sudo bloomit-tool admin create moi@example.com
+```
+
+La commande affiche un mot de passe de 20 caractères et un secret TOTP à ajouter dans une application d'authentification (Aegis, 2FAS, Google Authenticator, 1Password). Autres commandes : `admin list`, `admin disable <email>`, `admin enable <email>`.
+
+**Pages** : tableau de bord (comptes, Premium payés et offerts, actifs 24 h / 7 j / 30 j, inscriptions sur 30 jours, trafic de l'API par minute, latence p50/p95, routes les plus appelées, dernières erreurs 5xx avec leur Request-Id), utilisateurs (recherche, filtres, Premium offert en un clic pour 1 mois à illimité, retrait, fermeture des sessions, suppression), serveur (CPU, charge, mémoire, disque et uptime du VPS, mémoire du conteneur, JVM), services (PostgreSQL, Redis, sondes HTTPS avec date d'expiration des certificats, configuration Google, alertes si `dev-grant` ou Swagger sont actifs) et journal des actions.
+
+**Sécurité** :
+
+- mot de passe Argon2id et code TOTP (RFC 6238) obligatoires, un code ne sert qu'une fois ; secret TOTP chiffré en AES-256-GCM avec `ADMIN_SECRET_KEY`, qui n'est jamais en base ;
+- compte bloqué 15 minutes après 5 échecs, 10 tentatives par IP et par 15 minutes, même réponse pour tous les échecs, temps de réponse constant pour un e-mail inconnu ;
+- session : jeton aléatoire de 256 bits dans un cookie `__Host-` `Secure` `HttpOnly` `SameSite=Strict`, seul son hash SHA-256 est stocké, fin après 30 minutes d'inactivité et au plus tard après 8 heures, 5 sessions maximum par admin ;
+- chaque modification exige le jeton CSRF de la session et un en-tête `Origin` égal à l'adresse du panel ;
+- en-têtes : CSP stricte (`default-src 'none'`, scripts et styles du site seulement), `frame-ancestors 'none'`, HSTS (Caddy), `nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `noindex` ;
+- suppression d'un compte : nouveau code TOTP et numéro du compte à retaper ;
+- toutes les connexions (réussies ou non) et actions sont enregistrées dans `admin_audit` ;
+- liste d'IP autorisées facultative (`ADMIN_ALLOWED_IPS`), le panel répond alors 404 aux autres adresses.
+
+Les tables `admin_user`, `admin_session` et `admin_audit` sont dans `database/init.sql` et sont créées automatiquement par l'API si elles manquent.
+
 ## Docker et déploiement
 
 Le `Dockerfile` compile un fat JAR (`./gradlew buildFatJar`) et l'exécute sur `eclipse-temurin:25-jre` avec un utilisateur sans droits root.
@@ -283,9 +325,15 @@ Sous Windows, cloner avec des fins de ligne LF, sinon le build échoue sur `./gr
 git clone -c core.autocrlf=input <url-du-repo>
 ```
 
-CI (`.github/workflows/deploy-image.yml`) : les tests tournent sur chaque push et pull request. Sur `main`, l'image est ensuite publiée sur `ghcr.io/<owner>/<repo>:dev` et `:<sha>`, puis un déploiement est lancé en SSH (secrets `DEPLOY_SSH_KEY`, `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`).
+CI (`.github/workflows/deploy-image.yml`) : les tests tournent sur chaque push et pull request. Sur `main`, l'image est publiée sur `ghcr.io/bloomit-app/backend:latest` et `:<sha>`. Il n'y a qu'un environnement de production, déployé à la main sur le serveur :
 
-En production, placer l'API derrière un reverse proxy HTTPS (Caddy, Nginx, Traefik) et mettre `TRUST_PROXY_HEADERS=true`.
+```bash
+sudo bloomit-deploy <sha-du-commit>   # ou : sudo bloomit-deploy latest
+```
+
+L'installation du serveur (Docker Compose, Caddy, secrets, premier admin) est faite par `setup-bloomit.sh`, livré avec le guide d'installation.
+
+En production, l'API est derrière Caddy (`api.bloomit.escapin.dev`) avec `TRUST_PROXY_HEADERS=true`.
 
 ## Licence
 

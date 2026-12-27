@@ -13,10 +13,13 @@ fun Application.configureDatabase(): R2dbcDatabase {
     val user = config.property("database.user").getString()
     val password = config.property("database.password").getString()
 
-    fun enc(value: String) = URLEncoder.encode(value, StandardCharsets.UTF_8)
-    val urlWithCredentials = url.replaceFirst("://", "://${enc(user)}:${enc(password)}@")
-
-    val database = R2dbcDatabase.connect(url = urlWithCredentials)
+    val database = R2dbcDatabase.connect(url = r2dbcUrlWithCredentials(url, user, password))
     log.info("Database configured: $url")
     return database
+}
+
+/** r2dbc:postgresql://host:5432/bloomit becomes r2dbc:postgresql://user:password@host:5432/bloomit */
+fun r2dbcUrlWithCredentials(url: String, user: String, password: String): String {
+    fun enc(value: String) = URLEncoder.encode(value, StandardCharsets.UTF_8)
+    return url.replaceFirst("://", "://${enc(user)}:${enc(password)}@")
 }

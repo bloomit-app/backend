@@ -8,7 +8,8 @@ group = "com.bloomit"
 version = "1.0.0-SNAPSHOT"
 
 application {
-    mainClass = "io.ktor.server.netty.EngineMain"
+    // main() in Application.kt: starts the server (EngineMain), or runs "admin ..." commands
+    mainClass = "ApplicationKt"
 }
 
 kotlin {
